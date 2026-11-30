@@ -69,7 +69,7 @@ namespace
     }
 }
 
-void Font::Startup( IDirect3DDevice9* device )
+void Font::Startup( IDirect3DDevice9* device, int logicalWidth, int logicalHeight )
 {
     g_device = device;
     // A 4:3 TV shows the 1280x720 picture squeezed sideways; draw letters narrower so they look normal.
@@ -77,7 +77,12 @@ void Font::Startup( IDirect3DDevice9* device )
     XGetVideoMode( &video );
     g_squeeze = video.fIsWideScreen ? 1.0f : 0.75f;
     D3DDISPLAYMODE mode;
-    if( SUCCEEDED( device->GetDisplayMode( 0, &mode ) ) && mode.Width > 0 )
+    if( logicalWidth > 0 && logicalHeight > 0 )
+    {
+        g_screenW = (float)logicalWidth;
+        g_screenH = (float)logicalHeight;
+    }
+    else if( SUCCEEDED( device->GetDisplayMode( 0, &mode ) ) && mode.Width > 0 )
     {
         g_screenW = (float)mode.Width;
         g_screenH = (float)mode.Height;

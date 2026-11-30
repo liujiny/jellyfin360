@@ -244,7 +244,7 @@ HRESULT JellyfinApp::Initialize()
     if( m_deviceFlags )
         m_player.SetGpuWanted( GpuH264::Init( m_pd3dDevice, &m_d3dpp ) );
     Draw::Startup( m_pd3dDevice, 1280, 720 );   // Logical UI coordinates
-    Font::Startup( m_pd3dDevice );
+    Font::Startup( m_pd3dDevice, 1280, 720 );
     if( SUCCEEDED( m_cjkFont.Create( "game:\\Media\\Fonts\\Text_CJK.fnt" ) ) )
     {
         m_font.SetFallback( &m_cjkFont );

@@ -16,7 +16,7 @@ public:
     ~Font();
 
     // Call once with the device before creating fonts.
-    static void Startup( IDirect3DDevice9* device );
+    static void Startup( IDirect3DDevice9* device, int logicalWidth = 0, int logicalHeight = 0 );
 
     HRESULT Create( const char* path );
 
