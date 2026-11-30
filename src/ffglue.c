@@ -42,6 +42,8 @@ struct FgMedia
     AVPicture         converted;
     int               convertedAlloc;
     double            timestampOrigin;
+    unsigned char*    annexBuffer;
+    int               annexCapacity;
 };
 
 static int ReadCb( void* opaque, uint8_t* buf, int size )
@@ -213,6 +215,7 @@ void fg_close( FgMedia* m )
         sws_freeContext( m->sws );
     if( m->convertedAlloc )
         avpicture_free( &m->converted );
+    free( m->annexBuffer );
     av_free( m );
 }
 
@@ -541,4 +544,111 @@ int fg_subtitle( FgMedia* m, FgPacket* p, char* text, int size, double* start, d
     *start = TsToSeconds( m, p->pkt.stream_index, p->pkt.pts != AV_NOPTS_VALUE ? p->pkt.pts : p->pkt.dts );
     *duration = dur > 0 ? dur * av_q2d( st->time_base ) : 3.0;
     return *start >= 0;
+}
+
+/* Annex B adapter Copyright (C) 2026 HG-ERIK, GPL-3.0-or-later. */
+int fg_packet_has_time( FgPacket* p )
+{
+    return p->pkt.pts != AV_NOPTS_VALUE || p->pkt.dts != AV_NOPTS_VALUE;
+}
+
+int fg_packet_annexb( FgMedia* m, FgPacket* p, unsigned char** out, int* outSize, int withHeaders )
+{
+    unsigned char* buf;
+    static const unsigned char sc[4] = { 0, 0, 0, 1 };
+    AVPacket* k;
+    const unsigned char* ex;
+    int exn, need, n = 0, i;
+
+    if( !m || !m->vctx || !p )
+        return -1;
+    k = &p->pkt;
+    if( k->stream_index != m->videoIndex || !k->data || k->size <= 0 )
+        return -1;
+    ex = m->vctx->extradata;
+    exn = m->vctx->extradata_size;
+    if( k->size > 16 * 1024 * 1024 || exn < 0 || exn > 64 * 1024 )
+        return -1;
+    need = k->size * 4 + exn * 2 + 64;
+    if( need > m->annexCapacity )
+    {
+        buf = (unsigned char*)realloc( m->annexBuffer, need );
+        if( !buf )
+            return -1;
+        m->annexBuffer = buf;
+        m->annexCapacity = need;
+    }
+    buf = m->annexBuffer;
+    memcpy( buf, sc, 4 );
+    buf[4] = 9;
+    buf[5] = 0xF0;
+    n = 6;
+    if( ex && exn > 7 && ex[0] == 1 )
+    {
+        int lenSize = ( ex[4] & 3 ) + 1;
+        const unsigned char* d = k->data;
+        int pos = 0;
+        if( withHeaders && ( k->flags & AV_PKT_FLAG_KEY ) )
+        {
+            int at = 6, cnt = ex[5] & 31, pass;
+            for( pass = 0; pass < 2; ++pass )
+            {
+                for( i = 0; i < cnt && at + 2 <= exn; ++i )
+                {
+                    int len = ( ex[at] << 8 ) | ex[at + 1];
+                    at += 2;
+                    if( at + len > exn )
+                        break;
+                    memcpy( buf + n, sc, 4 );
+                    n += 4;
+                    memcpy( buf + n, ex + at, len );
+                    n += len;
+                    at += len;
+                }
+                if( pass == 0 )
+                {
+                    if( at >= exn )
+                        break;
+                    cnt = ex[at++];
+                }
+            }
+        }
+        while( pos + lenSize <= k->size )
+        {
+            unsigned len = 0;
+            for( i = 0; i < lenSize; ++i )
+                len = ( len << 8 ) | d[pos + i];
+            pos += lenSize;
+            if( !len || len > (unsigned)( k->size - pos ) )
+                return -1;
+            if( ( d[pos] & 31 ) != 9 )
+            {
+                memcpy( buf + n, sc, 4 );
+                n += 4;
+                memcpy( buf + n, d + pos, len );
+                n += len;
+            }
+            pos += len;
+        }
+    }
+    else
+    {
+        const unsigned char* d = k->data;
+        int s = k->size;
+        if( s > 6 && d[0] == 0 && d[1] == 0 && d[2] == 1 && ( d[3] & 31 ) == 9 )
+        {
+            d += 5;
+            s -= 5;
+        }
+        else if( s > 6 && d[0] == 0 && d[1] == 0 && d[2] == 0 && d[3] == 1 && ( d[4] & 31 ) == 9 )
+        {
+            d += 6;
+            s -= 6;
+        }
+        memcpy( buf + n, d, s );
+        n += s;
+    }
+    *out = buf;
+    *outSize = n;
+    return 0;
 }

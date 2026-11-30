@@ -71,6 +71,8 @@ void     fg_get_info( FgMedia* m, FgInfo* info );
 
 /* Reads the next packet. Returns its type, 0 at end of stream, <0 on error. */
 int      fg_read_packet( FgMedia* m, FgPacket** pkt );
+int      fg_packet_has_time( FgPacket* pkt );
+int      fg_packet_annexb( FgMedia* m, FgPacket* pkt, unsigned char** out, int* outSize, int withHeaders );
 void     fg_free_packet( FgPacket* pkt );
 double   fg_packet_time( FgMedia* m, FgPacket* pkt );     /* seconds, <0 if unknown */
 

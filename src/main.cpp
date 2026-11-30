@@ -25,6 +25,8 @@
 #include "CpuMeter.h"
 #include "Guard.h"
 #include "Quality.h"
+#include "GpuFrame.h"
+#include "GpuH264.h"
 #include "PlayerScreen.h"
 
 namespace
@@ -219,6 +221,8 @@ VOID __cdecl main()
     Config boot;
     boot.Load( "game:\\jellyfin.ini" );
     app.m_d3dpp.PresentationInterval = boot.vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    if( boot.gpuH264 )
+        app.m_deviceFlags = GpuH264::DeviceThreadFlag();
     Guard_Start();
     RunGuarded( app );
 }
@@ -229,6 +233,8 @@ HRESULT JellyfinApp::Initialize()
     InitializeCriticalSection( &m_lock );
 
     m_notify = XNotifyCreateListener( XNOTIFY_SYSTEM );
+    if( m_deviceFlags )
+        m_player.SetGpuWanted( GpuH264::Init( m_pd3dDevice, &m_d3dpp ) );
     Draw::Startup( m_pd3dDevice, m_d3dpp.BackBufferWidth, m_d3dpp.BackBufferHeight );
     Font::Startup( m_pd3dDevice );
     if( SUCCEEDED( m_cjkFont.Create( "game:\\Media\\Fonts\\Text_CJK.fnt" ) ) )
@@ -571,6 +577,12 @@ HRESULT JellyfinApp::Update()
     if( !m_playKey.empty() )
     {
         // Playback ended (finished, stopped or failed).
+        if( m_player.Failed() && m_player.Error() == "GPU decoder could not start" )
+        {
+            m_qualityMode = QUALITY_AUTO;
+            RestartPlayback( m_lastPosition, false, L"GPU decoder unavailable, retrying in software..." );
+            return S_OK;
+        }
         if( m_player.Failed() && m_player.Error() == "Connection lost" && m_reconnects < 5 )
         {
             // The player's own reconnecting gave up (~20 s); start the stream again from there.
@@ -641,8 +653,11 @@ HRESULT JellyfinApp::Render()
     D3DRECT safe = SafeArea();
     if( m_player.IsActive() || m_restarting )
     {
+        const bool gpu = m_player.GpuMode();
+        if( !GpuFrame::Begin( gpu ) ) return S_OK;
         RenderPlayer( safe );
         EndFrame();
+        GpuFrame::After( gpu );
         return S_OK;
     }
 
@@ -719,6 +734,11 @@ Jellyfin::PlayRequest JellyfinApp::BuildRequest( double offset ) const
     r.audioIndex = a ? a->index : -1;
     // First ask: the server applies the user's subtitle preference (burned in). Once a track list
     // exists and none is selected, the user turned them off (or the server picked none).
+    if( !m_player.GpuAvailable() && m_qualityMode != QUALITY_ORIGINAL )
+    {
+        r.directMaxHeight = min( r.directMaxHeight, 720 );
+        r.maxHeight = min( r.maxHeight, 720 );
+    }
     r.subtitleIndex = st ? st->index : ( m_playMedia.streams.empty() ? Jellyfin::SUBS_DEFAULT : Jellyfin::SUBS_OFF );
     return r;
 }
@@ -837,7 +857,7 @@ void JellyfinApp::PlayItem( const Jellyfin::Item& item, double start )
 
 void JellyfinApp::ReportTimeline( const char* state )
 {
-    if( !m_client || m_playMedia.itemId.empty() )
+    if( !m_client || m_playMedia.itemId.empty() || !m_cfg.autoplay.empty() )
         return;
     Jellyfin::Client client = *m_client;
     Jellyfin::Media media = m_playMedia;
@@ -934,6 +954,8 @@ IDirect3DTexture9* JellyfinApp::Preview( double seconds )
 
 std::wstring JellyfinApp::StatsMode() const
 {
+    if( m_player.GpuMode() )
+        return m_transcoding ? L"Xenos H.264   server transcoding" : L"Xenos H.264   direct play";
     wchar_t buf[64];
     swprintf_s( buf, L"%d decode threads   %s", m_cfg.threads, m_transcoding ? L"server transcoding" : L"direct play" );
     return buf;
@@ -988,7 +1010,8 @@ void JellyfinApp::UpdatePlayer( Pad* pad )
             fg_profile( &cabac, &recon, &filter, &wait, 0 );
             double work = recon - wait;
             double total = cabac + work + filter;
-            Log::Write( "BENCHMARK split per frame: cabac %.1f ms (%.0f%%), reconstruction %.1f ms (%.0f%%), loop filter %.1f ms (%.0f%%); "
+            if( !m_player.GpuMode() && st.decoded && total > 0 )
+                Log::Write( "BENCHMARK split per frame: cabac %.1f ms (%.0f%%), reconstruction %.1f ms (%.0f%%), loop filter %.1f ms (%.0f%%); "
                         "waiting for reference frames %.1f ms",
                         cabac / st.decoded, 100 * cabac / total, work / st.decoded, 100 * work / total,
                         filter / st.decoded, 100 * filter / total, wait / st.decoded );
@@ -1045,6 +1068,15 @@ void JellyfinApp::EndFrame()
     // frame first and wake ~3 ms before vblank.
     static DWORD s_lastPresent = 0;
     const DWORD drawEnd = GetTickCount();
+    if( m_player.GpuMode() )
+    {
+        GpuFrame::Present( m_pd3dDevice, m_d3dpp, true, false );
+        const DWORD presentEnd = GetTickCount();
+        if( s_lastPresent )
+            m_player.RecordRenderLoop( m_frameStart - s_lastPresent, drawEnd - m_frameStart, 0, presentEnd - drawEnd );
+        s_lastPresent = presentEnd;
+        return;
+    }
     DWORD elapsed = drawEnd - s_lastPresent;
     const DWORD interval = m_d3dpp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE ? 17 : 13;
     if( s_lastPresent && elapsed < interval )

@@ -19,10 +19,11 @@ const QualityPreset QUALITY_PRESETS[] =
     { 480, 2000, L"2 Mbps" },
     { 480, 1500, L"1.5 Mbps" },
     { 360, 1000, L"1 Mbps" },
+    { 1080, 6000, L"6 Mbps (experimental GPU)" },
 };
 const int QUALITY_PRESET_COUNT = sizeof( QUALITY_PRESETS ) / sizeof( QUALITY_PRESETS[0] );
 
-const int QUALITY_HEIGHTS[] = { 720, 576, 480, 360 };
+const int QUALITY_HEIGHTS[] = { 1080, 720, 576, 480, 360 };
 const int QUALITY_HEIGHT_COUNT = sizeof( QUALITY_HEIGHTS ) / sizeof( QUALITY_HEIGHTS[0] );
 
 // The preset closest to a height/bitrate pair (e.g. from an older settings.ini).

@@ -1,3 +1,4 @@
+// GPU decoder adapter portions Copyright (C) 2026 HG-ERIK, GPL-3.0-or-later.
 #include <xtl.h>
 #include <xaudio2.h>
 #include <d3dx9.h>
@@ -7,6 +8,53 @@
 #include "Http.h"
 #include "Log.h"
 #include "Guard.h"
+
+#include "GpuH264.h"
+#include <xgraphics.h>
+#include <set>
+
+struct FFPlayer::GpuState
+{
+    CRITICAL_SECTION                 lock;
+    HANDLE                           dataEvent;
+    std::deque< std::vector<BYTE> >  chunks;
+    std::deque<__int64>              chunkStamps;
+    std::multiset<__int64>           stamps;
+    std::vector<BYTE>                stage;
+    volatile long                    fed, taken;
+    volatile LONG                    flushGen;
+    LONG                             seenGen;
+    double                           lastT, frameDur;
+    int                              level;
+    bool                             opened;
+    volatile bool                    needHeaders;
+    GpuH264::Frame                   q[8];
+    double                           qPts[8];
+    void PopFront() { for( int i = 1; i < qn; ++i ) { q[i - 1] = q[i]; qPts[i - 1] = qPts[i]; } --qn; }
+    int                              qn;
+    GpuH264::Frame                   cur;
+    bool                             held;
+    volatile double                  firstPts;
+    volatile LONG                    ready;
+    DWORD                            flushTick;
+    long                             skipped;
+    D3DTexture                       tex[3];
+    double                           vClock;
+    double                           vBias;
+    LONG                             vBlank;
+    bool                             vOn;
+    DWORD                            renderThread, oldCore;
+    int                              oldPriority;
+    GpuState() : dataEvent( CreateEvent( NULL, FALSE, FALSE, NULL ) ), fed( 0 ), taken( 0 ), flushGen( 0 ), seenGen( 0 ),
+                 lastT( 0 ), frameDur( 1.0 / 25 ), level( 41 ), opened( false ), needHeaders( true ), qn( 0 ), held( false ), firstPts( -1.0 ), ready( 0 ), flushTick( 0 ), skipped( 0 ),
+                 vClock( 0 ), vBias( 0 ), vBlank( 0 ), vOn( false ), renderThread( 0 ), oldCore( 0 ), oldPriority( 0 )
+    {
+        InitializeCriticalSection( &lock );
+    }
+    ~GpuState() { CloseHandle( dataEvent ); DeleteCriticalSection( &lock ); }
+};
+extern volatile LONG g_missedBlanks;
+static LONG s_lateFrames;
 
 namespace
 {
@@ -102,7 +150,7 @@ namespace
 
 
 FFPlayer::FFPlayer()
-    : m_device( NULL ), m_vs( NULL ), m_ps( NULL ), m_decl( NULL ), m_texW( 0 ), m_texH( 0 ),
+    : m_g( NULL ), m_gpuWanted( false ), m_device( NULL ), m_vs( NULL ), m_ps( NULL ), m_decl( NULL ), m_texW( 0 ), m_texH( 0 ),
       m_haveFrame( false ), m_frameW( 0 ), m_frameH( 0 ), m_frameColorspace( 0 ), m_frameFullRange( 0 ),
       m_brightness( 0.0f ), m_xaudio( NULL ), m_master( NULL ),
       m_voice( NULL ), m_voiceRate( 0 ), m_voiceChannels( 0 ), m_audioNext( 0 ), m_samplesAtBase( 0 ),
@@ -277,6 +325,7 @@ void FFPlayer::Stop()
         CloseHandle( m_threads[i] );
         m_threads[i] = NULL;
     }
+    GpuClose();
     Log::Write( "Player threads stopped" );
     if( m_voice )
     {
@@ -489,6 +538,7 @@ bool FFPlayer::OpenMedia( std::string& error )
 
         // Never skip deblocking on reference frames: errors smear until the next keyframe.
         fg_set_fast( m_media, 0 );
+        GpuMaybeStart( info );
         return true;
     }
     return false;
@@ -573,6 +623,7 @@ void FFPlayer::DoSeek( double seconds )
     while( m_decodersParked < decoders && !m_quit )
         Sleep( 2 );
 
+    if( m_g ) GpuFlush();
     ClearQueue( m_videoQ );
     ClearQueue( m_audioQ );
     EnterCriticalSection( &m_lock );
@@ -698,6 +749,7 @@ void FFPlayer::DemuxLoop()
 //--------------------------------------------------------------------------------------
 void FFPlayer::VideoLoop()
 {
+    if( m_g ) { GpuFeedLoop(); return; }
     bool draining = false;
     while( !m_quit )
     {
@@ -904,7 +956,7 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             int ready = 0;
             for( int i = 0; i < FRAME_COUNT; ++i )
                 ready += m_frames[i].ready ? 1 : 0;
-            if( ready >= m_frameLimit - 1 )
+            if( m_g ? m_g->ready >= 2 : ready >= m_frameLimit - 1 )
                 break;
             Sleep( 5 );
         }
@@ -923,6 +975,12 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             if( m_frames[i].ready && m_frames[i].pts >= 0 && ( first < 0 || m_frames[i].pts < first ) )
                 first = m_frames[i].pts;
         LeaveCriticalSection( &m_lock );
+        if( m_g )
+        {
+            EnterCriticalSection( &m_g->lock );
+            first = m_g->firstPts;
+            LeaveCriticalSection( &m_g->lock );
+        }
         double gap = first >= 0 && pts >= 0 ? pts - first : 0.0;
         if( gap > 0.1 && gap < 25.0 )
         {
@@ -997,6 +1055,11 @@ const wchar_t* FFPlayer::AspectName( int mode )
 
 void FFPlayer::Update()
 {
+    if( m_opened && m_g )
+    {
+        GpuPump();
+        if( !m_active ) return;
+    }
     KeepScreenAwake( m_active && m_opened && !m_paused );
     if( !m_active )
         return;
@@ -1013,6 +1076,7 @@ void FFPlayer::Update()
         bool pending = false;
         for( int i = 0; i < FRAME_COUNT; ++i )
             pending = pending || m_frames[i].ready;
+        if( m_g ) pending = m_g->qn > 0;
         if( !pending )
         {
             if( m_connectionLost )
@@ -1035,6 +1099,14 @@ void FFPlayer::Update()
         LeaveCriticalSection( &m_lock );
         Log::Write( "Stats: pos %.1f, decoded %ld, shown %ld, dropped %ld, B-skip episodes %ld, queues v%u a%u",
                     Position(), m_decoded, m_shown, m_dropped, m_catchups, (unsigned)vq, (unsigned)aq );
+        if( m_g )
+        {
+            long waiting, peak;
+            GpuH264::Backlog( waiting, peak );
+            Log::Write( "GPU: fed %ld, taken %ld, queued %d, backlog %ld (%ld peak), late %ld, missed refresh %ld",
+                        m_g->fed, m_g->taken, m_g->qn, waiting, peak,
+                        InterlockedExchange( &s_lateFrames, 0 ), InterlockedExchange( &g_missedBlanks, 0 ) );
+        }
     }
 }
 
@@ -1134,6 +1206,10 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     if( !m_active )
         return;
 
+    if( m_g )
+        GpuSelect( Clock() );
+    else
+    {
     const DWORD now = GetTickCount();
     if( !m_lastCadenceTick || m_paused )
         m_spanRenderGap = m_spanEmpty = m_spanAwait = 0;
@@ -1226,8 +1302,9 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     LeaveCriticalSection( &m_lock );
     if( pick >= 0 )
         SetEvent( m_frameFree );
+    }
 
-    if( !m_haveFrame )
+    if( !m_haveFrame || ( m_g && !m_g->held ) )
         return;
 
     float sw = (float)( screen.x2 - screen.x1 ), sh = (float)( screen.y2 - screen.y1 );
@@ -1265,15 +1342,28 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     m_device->SetPixelShaderConstantF( 3, levels, 1 );
     for( int i = 0; i < 3; ++i )
     {
-        m_device->SetTexture( i, m_tex[m_texSlot][i] );
+        IDirect3DBaseTexture9* tex = m_tex[m_texSlot][i];
+        if( m_g ) tex = &m_g->tex[i];
+        m_device->SetTexture( i, tex );
         m_device->SetSamplerState( i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP );
         m_device->SetSamplerState( i, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP );
     }
+    if( m_g )
+    {
+        const GpuH264::Frame& c = m_g->cur;
+        float u0 = (float)c.cropX / c.pitchY, u1 = (float)( c.cropX + c.showW ) / c.pitchY;
+        float v0 = (float)c.cropY / c.heightY, v1 = (float)( c.cropY + c.showH ) / c.heightY;
+        quad[0].u = quad[2].u = u0;
+        quad[1].u = quad[3].u = u1;
+        quad[0].v = quad[1].v = v0;
+        quad[2].v = quad[3].v = v1;
+    }
     m_device->SetRenderState( D3DRS_ALPHABLENDENABLE, FALSE );
     m_device->SetRenderState( D3DRS_ZENABLE, FALSE );
     m_device->SetRenderState( D3DRS_CULLMODE, D3DCULL_NONE );
+
     m_device->DrawPrimitiveUP( D3DPT_TRIANGLESTRIP, 2, quad, sizeof( QuadVertex ) );
     for( int i = 0; i < 3; ++i )
         m_device->SetTexture( i, NULL );
@@ -1427,3 +1517,5 @@ std::string FFPlayer::SubtitleAt( double seconds )
     LeaveCriticalSection( &m_lock );
     return out;
 }
+
+#include "FFPlayerGpu.inc"

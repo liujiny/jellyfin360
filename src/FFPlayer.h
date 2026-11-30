@@ -23,6 +23,10 @@ public:
     FFPlayer();
     ~FFPlayer();
 
+    void SetGpuWanted( bool on ) { m_gpuWanted = on; }
+    bool GpuAvailable() const { return m_gpuWanted; }
+    bool GpuMode() const { return m_g != NULL; }
+
     bool Startup( IDirect3DDevice9* device );
 
     // urls are tried in order. timeOffset is added to displayed times (a transcode that
@@ -76,6 +80,18 @@ public:
     std::string  SubtitleAt( double seconds );    // UTF-8, empty if nothing is shown
 
 private:
+    struct GpuState;
+    GpuState* m_g;
+    bool m_gpuWanted;
+    void   GpuMaybeStart( const FgInfo& info );
+    void   GpuFeedLoop();
+    void   GpuFlush();
+    void   GpuClose();
+    void   GpuPump();
+    void   GpuTake();
+    void   GpuSelect( double clock );
+    static void GpuRead( void* ctx, unsigned char** data, unsigned long* length, unsigned char* info );
+
     // --- worker threads ---
     static DWORD WINAPI DemuxThread( LPVOID p );
     static DWORD WINAPI VideoThread( LPVOID p );

@@ -7,7 +7,7 @@ namespace
     LONG g_width = 1280, g_height = 720;
 }
 
-App::App() : m_pd3dDevice( NULL )
+App::App() : m_deviceFlags( 0 ), m_pd3dDevice( NULL )
 {
     ZeroMemory( &m_d3dpp, sizeof( m_d3dpp ) );
     m_d3dpp.BackBufferWidth = 1280;         // always 720p; the console scales to the TV
@@ -24,7 +24,7 @@ App::App() : m_pd3dDevice( NULL )
 void App::Run()
 {
     IDirect3D9* d3d = Direct3DCreate9( D3D_SDK_VERSION );
-    HRESULT hr = d3d ? d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, 0, &m_d3dpp, &m_pd3dDevice ) : E_FAIL;
+    HRESULT hr = d3d ? d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, m_deviceFlags, &m_d3dpp, &m_pd3dDevice ) : E_FAIL;
     if( d3d )
         d3d->Release();
     if( FAILED( hr ) )

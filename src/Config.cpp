@@ -49,6 +49,7 @@ void Config::Load( const char* path )
     autoplay = v["autoplay"];
     logTo = v["logto"];
     testSeek = atoi( v["testseek"].c_str() );
+    gpuH264 = v["gpuh264"] == "1";
     vsync = v["vsync"] != "0";
     testOsd = v["testosd"] == "1";
     testNav = v["testnav"];

@@ -10,6 +10,7 @@ public:
     void Run();
 
     IDirect3DDevice9*     m_pd3dDevice;
+    DWORD m_deviceFlags;
     D3DPRESENT_PARAMETERS m_d3dpp;      // set the size / present interval before Run()
 
 protected:
