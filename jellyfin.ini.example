@@ -25,5 +25,9 @@ server=http://192.168.1.10:8096
 #gpuh264=0
 #gpuidlepresent=0
 
+# Render at 1920x1080. Match the console display to 1080p to retain the detail.
+# This also works with lower-quality streams, which the player scales up.
+#native1080p=0
+
 # Debugging: send log lines to the PC running tools\loglisten.ps1
 #logto=192.168.1.20:5555
