@@ -84,7 +84,7 @@ public:
     JellyfinApp() : m_client( NULL ), m_sessionReady( false ), m_timelineTick( 0 ), m_lastPosition( 0 ),
                 m_transcoding( false ), m_restarting( false ), m_reconnects( 0 ), m_startGeneration( 0 ), m_menuHeight( 720 ),
                 m_qualityMode( QUALITY_AUTO ), m_qualityPreset( 1 ), m_burnSubs( false ), m_frameStart( 0 ),
-                m_renderMs( 0 ), m_thread( NULL ), m_notify( NULL ), m_busy( false ) {}
+                m_renderMs( 0 ), m_exitStarted( 0 ), m_exiting( false ), m_thread( NULL ), m_notify( NULL ), m_busy( false ) {}
 
 private:
     virtual HRESULT Initialize();
@@ -113,6 +113,10 @@ private:
     Jellyfin::Client*      m_client;
     Browser            m_browser;
     TaskQueue          m_api;           // background server requests for the browser
+    TaskQueue          m_playApi;       // playback reports and cleanup, ordered independently of browsing
+    std::string        m_lastCancelledSession;
+    DWORD              m_exitStarted;
+    bool               m_exiting;
     ImageCache         m_images;
     UserSettings       m_settings;
     bool               m_sessionReady;  // signed in, connected, browser showing
@@ -143,6 +147,9 @@ private:
     Jellyfin::PlayRequest BuildRequest( double offset ) const;
     void         StartPlayback( const Jellyfin::Media& media, double offset );
     void         StopPlayback();
+    void         CancelTranscode();
+    void         FinishPlayback( bool refresh );
+    void         ExitToDashboard();
     void         UpdatePlayer( Pad* pad );
 
     // What is playing, so a transcode can be restarted at a new time for seeking.
@@ -263,15 +270,12 @@ HRESULT JellyfinApp::Initialize()
 
     static const DWORD apiCpu[1] = { 1 };
     m_api.Start( apiCpu, 1 );
+    m_playApi.Start( apiCpu, 1 );
     m_images.Startup( m_pd3dDevice );
     BrowserHost host;
     host.play = [this]( const Jellyfin::Item& item, double start ) { PlayItem( item, start ); };
     host.signOut = [this]() { SignOut(); };
-    host.exitApp = []() {
-        Log::Write( "Exit to dashboard (sidebar)" );
-        Log::Flush();
-        XLaunchNewImage( XLAUNCH_KEYWORD_DEFAULT_APP, 0 );
-    };
+    host.exitApp = [this]() { ExitToDashboard(); };
     host.switchUser = [this]( const JellyfinAuth::Session& session ) { SwitchUser( session ); };
     host.settingsChanged = [this]() { ApplySettings(); };
     m_browser.Startup( m_pd3dDevice, &m_font, &m_titleFont, SafeArea(), &m_api, &m_images, &m_settings,
@@ -517,12 +521,22 @@ void JellyfinApp::FinishJob()
 
 HRESULT JellyfinApp::Update()
 {
+    Guard_Beat();
+    if( m_exiting )
+    {
+        if( !m_playApi.Pending() || GetTickCount() - m_exitStarted >= 8000 )
+        {
+            Log::Write( "Exit to dashboard; playback requests pending: %u", (unsigned)m_playApi.Pending() );
+            Log::Flush();
+            XLaunchNewImage( XLAUNCH_KEYWORD_DEFAULT_APP, 0 );
+        }
+        return S_OK;
+    }
+
     if( m_busy && m_job.done )
         FinishJob();
 
     Pad* pad = ReadPads();
-
-    Guard_Beat();
 
     // Log system notifications (Guide open/close etc.).
     DWORD notifyId;
@@ -555,7 +569,8 @@ HRESULT JellyfinApp::Update()
         WORD key = k == 'U' ? XINPUT_GAMEPAD_DPAD_UP : k == 'D' ? XINPUT_GAMEPAD_DPAD_DOWN :
                    k == 'L' ? XINPUT_GAMEPAD_DPAD_LEFT : k == 'R' ? XINPUT_GAMEPAD_DPAD_RIGHT :
                    k == 'A' ? XINPUT_GAMEPAD_A : k == 'B' ? XINPUT_GAMEPAD_B : k == 'X' ? XINPUT_GAMEPAD_X :
-                   k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'H' ? XINPUT_GAMEPAD_DPAD_RIGHT : 0;
+                   k == 'Y' ? XINPUT_GAMEPAD_Y : k == 'H' ? XINPUT_GAMEPAD_DPAD_RIGHT :
+                   k == 'K' ? XINPUT_GAMEPAD_BACK : 0;
         if( key )
         {
             Log::Write( "Test key %c", k );
@@ -597,23 +612,13 @@ HRESULT JellyfinApp::Update()
             Log::Write( "Playback gave up: %s", m_player.Error().c_str() );
             m_browser.Toast( L"Playback failed: " + Widen( m_player.Error() ) );
         }
-        ReportTimeline( "stopped" );
-        if( m_transcoding && !m_playMedia.playSessionId.empty() )
-        {
-            Jellyfin::Client client = *m_client;
-            std::string session = m_playMedia.playSessionId;
-            m_api.Post( [client, session]() mutable { client.StopTranscode( session ); }, std::function<void()>() );
-        }
-        m_transcoding = false;
-        m_playKey.clear();
-        m_browser.Refresh();
+        FinishPlayback( true );
     }
 
     if( pressed & XINPUT_GAMEPAD_BACK )
     {
-        Log::Write( "Exit to dashboard" );
-        Log::Flush();
-        XLaunchNewImage( XLAUNCH_KEYWORD_DEFAULT_APP, 0 );
+        ExitToDashboard();
+        return S_OK;
     }
 
     if( m_sessionReady )
@@ -752,13 +757,8 @@ void JellyfinApp::StartPlayback( const Jellyfin::Media& media, double offset )
     }
     fg_set_decode_threads( m_cfg.threads );
     m_player.Stop();
-    // A previous conversion of this device is replaced by the new play session; tell the server.
-    if( m_transcoding && !m_playMedia.playSessionId.empty() && m_playMedia.playSessionId != media.playSessionId )
-    {
-        Jellyfin::Client client = *m_client;
-        std::string session = m_playMedia.playSessionId;
-        m_api.Post( [client, session]() mutable { client.StopTranscode( session ); }, std::function<void()>() );
-    }
+    if( m_playMedia.playSessionId != media.playSessionId )
+        CancelTranscode();
     if( !m_restarting )
         m_restartMessage = L"Starting...";
     ++m_startGeneration;
@@ -817,6 +817,7 @@ void JellyfinApp::RestartPlayback( double position, bool selectStreams, const st
     m_restartMessage = message;
     m_restarting = true;
     m_player.Stop();
+    CancelTranscode();
     int generation = ++m_startGeneration;
     Jellyfin::Client client = *m_client;
     std::string itemId = m_playKey;
@@ -841,7 +842,40 @@ void JellyfinApp::RestartPlayback( double position, bool selectStreams, const st
 
 void JellyfinApp::StopPlayback()
 {
+    if( m_player.IsActive() )
+        m_lastPosition = m_player.Position();
     m_player.Stop();
+}
+
+void JellyfinApp::CancelTranscode()
+{
+    const std::string& session = m_playMedia.playSessionId;
+    if( !m_client || !m_transcoding || session.empty() || session == m_lastCancelledSession )
+        return;
+    m_lastCancelledSession = session;
+    Jellyfin::Client client = *m_client;
+    m_playApi.Post( [client, session]() mutable { client.StopTranscode( session ); }, std::function<void()>() );
+}
+
+void JellyfinApp::FinishPlayback( bool refresh )
+{
+    if( m_playKey.empty() )
+        return;
+    CancelTranscode();
+    ReportTimeline( "stopped" );
+    m_transcoding = false;
+    m_playKey.clear();
+    if( refresh )
+        m_browser.Refresh();
+}
+
+void JellyfinApp::ExitToDashboard()
+{
+    CancelStart();
+    StopPlayback();
+    FinishPlayback( false );
+    m_exitStarted = GetTickCount();
+    m_exiting = true;
 }
 
 void JellyfinApp::PlayItem( const Jellyfin::Item& item, double start )
@@ -865,7 +899,7 @@ void JellyfinApp::ReportTimeline( const char* state )
     Jellyfin::PlayState ps = st == "start" ? Jellyfin::PLAY_START : st == "stopped" ? Jellyfin::PLAY_STOPPED :
                              st == "paused" ? Jellyfin::PLAY_PAUSED : Jellyfin::PLAY_PROGRESS;
     double pos = m_player.IsActive() ? m_player.Position() : m_lastPosition;
-    m_api.Post( [client, media, ps, pos]() mutable { client.Report( media, ps, pos, ps == Jellyfin::PLAY_PAUSED ); },
+    m_playApi.Post( [client, media, ps, pos]() mutable { client.Report( media, ps, pos, ps == Jellyfin::PLAY_PAUSED ); },
                 std::function<void()>() );
 }
 
@@ -921,6 +955,7 @@ void JellyfinApp::Seek( double target )
 void JellyfinApp::Leave()
 {
     StopPlayback();
+    FinishPlayback( true );
 }
 
 void JellyfinApp::CancelStart()

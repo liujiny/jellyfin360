@@ -648,6 +648,12 @@ void Jellyfin::Client::SetWatched( const std::string& itemId, bool watched )
 
 void Jellyfin::Client::StopTranscode( const std::string& playSessionId )
 {
-    Http::Request( "DELETE", m_base + "/Videos/ActiveEncodings?deviceId=" + m_deviceId + "&playSessionId=" + playSessionId,
-                   Headers(), std::string(), 3000 );
+    const std::string url = m_base + "/Videos/ActiveEncodings?deviceId=" + m_deviceId + "&playSessionId=" + playSessionId;
+    for( int attempt = 1; attempt <= 2; ++attempt )
+    {
+        Http::Response r = Http::Request( "DELETE", url, Headers(), std::string(), 2500 );
+        Log::Write( "Stop transcode attempt %d: HTTP %d", attempt, r.status );
+        if( r.status > 0 && r.status < 500 && r.status != 408 && r.status != 429 )
+            break;
+    }
 }
