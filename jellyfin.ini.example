@@ -19,5 +19,11 @@ server=http://192.168.1.10:8096
 #quality=720
 #kbps=4000
 
+# Optional Xenos H.264 decoding on a compatible Xbox 360. Keep the existing
+# quality limits, or select 1080p / 6 Mbps in the player to try a higher-resolution stream.
+# Set both flags to 1 to use the tested GPU path and its stream-start pacing fix.
+#gpuh264=0
+#gpuidlepresent=0
+
 # Debugging: send log lines to the PC running tools\loglisten.ps1
 #logto=192.168.1.20:5555
