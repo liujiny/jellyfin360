@@ -4,10 +4,10 @@
 
 namespace
 {
-    LONG g_width = 1280, g_height = 720;
+    const LONG g_width = 1280, g_height = 720;   // Logical UI coordinates
 }
 
-App::App() : m_deviceFlags( 0 ), m_pd3dDevice( NULL )
+App::App() : m_pd3dDevice( NULL ), m_deviceFlags( 0 ), m_native1080p( false )
 {
     ZeroMemory( &m_d3dpp, sizeof( m_d3dpp ) );
     m_d3dpp.BackBufferWidth = 1280;         // always 720p; the console scales to the TV
@@ -23,8 +23,25 @@ App::App() : m_deviceFlags( 0 ), m_pd3dDevice( NULL )
 
 void App::Run()
 {
+    XVIDEO_MODE mode;
+    XGetVideoMode( &mode );
+    Log::Write( "Display mode %lux%lu %.2f Hz", mode.dwDisplayWidth, mode.dwDisplayHeight, mode.RefreshRate );
+    const D3DPRESENT_PARAMETERS standard = m_d3dpp;
+    if( m_native1080p )
+    {
+        m_d3dpp.BackBufferWidth = 1920;
+        m_d3dpp.BackBufferHeight = 1080;
+        // This player uses no depth testing. Keep the color target within eDRAM.
+        m_d3dpp.EnableAutoDepthStencil = FALSE;
+    }
     IDirect3D9* d3d = Direct3DCreate9( D3D_SDK_VERSION );
     HRESULT hr = d3d ? d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, m_deviceFlags, &m_d3dpp, &m_pd3dDevice ) : E_FAIL;
+    if( d3d && FAILED( hr ) && m_native1080p )
+    {
+        Log::Write( "1080p device creation failed: 0x%08lX; retrying 720p", hr );
+        m_d3dpp = standard;
+        hr = d3d->CreateDevice( 0, D3DDEVTYPE_HAL, NULL, m_deviceFlags, &m_d3dpp, &m_pd3dDevice );
+    }
     if( d3d )
         d3d->Release();
     if( FAILED( hr ) )
@@ -32,8 +49,14 @@ void App::Run()
         Log::Write( "Could not create the Direct3D device (0x%08X)", hr );
         return;
     }
-    g_width = m_d3dpp.BackBufferWidth;
-    g_height = m_d3dpp.BackBufferHeight;
+    IDirect3DSurface9* target = NULL;
+    if( SUCCEEDED( m_pd3dDevice->GetRenderTarget( 0, &target ) ) && target )
+    {
+        D3DSURFACE_DESC desc;
+        if( SUCCEEDED( target->GetDesc( &desc ) ) )
+            Log::Write( "Render target %lux%lu, depth %u", desc.Width, desc.Height, (unsigned)m_d3dpp.EnableAutoDepthStencil );
+        target->Release();
+    }
     if( FAILED( Initialize() ) )
     {
         Log::Write( "Initialize failed" );

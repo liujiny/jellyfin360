@@ -228,6 +228,7 @@ VOID __cdecl main()
     Config boot;
     boot.Load( "game:\\jellyfin.ini" );
     app.m_d3dpp.PresentationInterval = boot.vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
+    app.m_native1080p = boot.native1080p;
     if( boot.gpuH264 )
         app.m_deviceFlags = GpuH264::DeviceThreadFlag();
     Guard_Start();
@@ -242,7 +243,7 @@ HRESULT JellyfinApp::Initialize()
     m_notify = XNotifyCreateListener( XNOTIFY_SYSTEM );
     if( m_deviceFlags )
         m_player.SetGpuWanted( GpuH264::Init( m_pd3dDevice, &m_d3dpp ) );
-    Draw::Startup( m_pd3dDevice, m_d3dpp.BackBufferWidth, m_d3dpp.BackBufferHeight );
+    Draw::Startup( m_pd3dDevice, 1280, 720 );   // Logical UI coordinates
     Font::Startup( m_pd3dDevice );
     if( SUCCEEDED( m_cjkFont.Create( "game:\\Media\\Fonts\\Text_CJK.fnt" ) ) )
     {

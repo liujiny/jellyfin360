@@ -15,6 +15,7 @@ struct Config
     int         kbps;         // bitrate of those conversions
     int         testSeek;     // testing: seek by this many seconds every 12 s (3 times)
     int         testSeekTo;
+    bool        native1080p;
     bool        gpuIdlePresent;
     bool        gpuH264;
     bool        vsync;        // false: paced immediate presentation
@@ -27,7 +28,7 @@ struct Config
     std::string logTo;        // debugging: ip:port that receives log lines over UDP
 
     Config() : threads( 4 ), directMax( 720 ), directKbps( 8000 ), quality( 720 ), kbps( 4000 ), testSeek( 0 ),
-               testSeekTo( -1 ), gpuIdlePresent( false ), gpuH264( false ), vsync( true ), testOsd( false ), autoplayStart( 0 ), benchmark( 0 ), testCrash( 0 ), testHang( 0 ) {}
+               testSeekTo( -1 ), native1080p( false ), gpuIdlePresent( false ), gpuH264( false ), vsync( true ), testOsd( false ), autoplayStart( 0 ), benchmark( 0 ), testCrash( 0 ), testHang( 0 ) {}
 
     // A missing file is fine: defaults apply.
     void Load( const char* path );

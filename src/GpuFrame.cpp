@@ -73,6 +73,12 @@ void GpuFrame::Present( IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS& p
                                                    D3DFMT_LE_X8R8G8B8, 0, &s_fronts[i], NULL ) ) )
                     s_frontCount = 0;
             Log::Write( "Own front buffers: %d", s_frontCount );
+            if( s_frontCount > 0 )
+            {
+                D3DSURFACE_DESC desc;
+                if( SUCCEEDED( s_fronts[0]->GetLevelDesc( 0, &desc ) ) )
+                    Log::Write( "GPU presentation surface %lux%lu", desc.Width, desc.Height );
+            }
         }
         IDirect3DTexture9* front = NULL;
         if( s_frontCount > 0 )

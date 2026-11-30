@@ -50,6 +50,7 @@ void Config::Load( const char* path )
     logTo = v["logto"];
     testSeek = atoi( v["testseek"].c_str() );
     if( !v["testseekto"].empty() ) testSeekTo = atoi( v["testseekto"].c_str() );
+    native1080p = v["native1080p"] == "1";
     gpuIdlePresent = v["gpuidlepresent"] == "1";
     gpuH264 = v["gpuh264"] == "1";
     vsync = v["vsync"] != "0";
