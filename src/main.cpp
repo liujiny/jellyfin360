@@ -1046,6 +1046,14 @@ void JellyfinApp::UpdatePlayer( Pad* pad )
         Seek( m_player.Position() + m_cfg.testSeek );
         return;
     }
+    if( m_cfg.testSeekTo >= 0 && m_player.IsActive() && !m_player.IsBuffering() && m_player.Position() >= 9.0 )
+    {
+        const int target = m_cfg.testSeekTo;
+        m_cfg.testSeekTo = -1;
+        Log::Write( "Test exact seek %.3f -> %d", m_player.Position(), target );
+        Seek( target );
+        return;
+    }
     if( m_cfg.testOsd && m_player.IsActive() )
         m_screen.ShowFakeSeek( m_player.Position() + 754 );
 
@@ -1082,7 +1090,10 @@ void JellyfinApp::EndFrame()
     if( s_lastPresent && elapsed < interval )
         Sleep( interval - elapsed );
     const DWORD presentStart = GetTickCount();
+    const bool hideGpuQueue = m_cfg.gpuIdlePresent && GpuH264::Available();
+    if( hideGpuQueue ) GpuH264::PresentBegin();
     m_pd3dDevice->Present( NULL, NULL, NULL, NULL );
+    if( hideGpuQueue ) GpuH264::PresentEnd();
     const DWORD presentEnd = GetTickCount();
     if( m_player.IsActive() && s_lastPresent )
         m_player.RecordRenderLoop( m_frameStart - s_lastPresent, drawEnd - m_frameStart,

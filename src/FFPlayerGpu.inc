@@ -148,8 +148,11 @@ void FFPlayer::GpuFeedLoop()
             g.stamps.insert( stamp );
             ++g.fed;
             g.lastT = t;
+            const long fed = g.fed;
             LeaveCriticalSection( &g.lock );
             SetEvent( g.dataEvent );
+            if( fed == 1 )
+                Log::Write( "GPU: first packet pts %.3f, %d bytes, clock %.3f", t, size, Clock() );
         }
         fg_free_packet( pkt );
     }

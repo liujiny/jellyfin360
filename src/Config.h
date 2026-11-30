@@ -14,6 +14,8 @@ struct Config
     int         quality;      // height the server converts to when a file can't be played directly (480/576/720)
     int         kbps;         // bitrate of those conversions
     int         testSeek;     // testing: seek by this many seconds every 12 s (3 times)
+    int         testSeekTo;
+    bool        gpuIdlePresent;
     bool        gpuH264;
     bool        vsync;        // false: paced immediate presentation
     bool        testOsd;      // testing: keep the player bar visible with a fake scrub target
@@ -25,7 +27,7 @@ struct Config
     std::string logTo;        // debugging: ip:port that receives log lines over UDP
 
     Config() : threads( 4 ), directMax( 720 ), directKbps( 8000 ), quality( 720 ), kbps( 4000 ), testSeek( 0 ),
-               gpuH264( false ), vsync( true ), testOsd( false ), autoplayStart( 0 ), benchmark( 0 ), testCrash( 0 ), testHang( 0 ) {}
+               testSeekTo( -1 ), gpuIdlePresent( false ), gpuH264( false ), vsync( true ), testOsd( false ), autoplayStart( 0 ), benchmark( 0 ), testCrash( 0 ), testHang( 0 ) {}
 
     // A missing file is fine: defaults apply.
     void Load( const char* path );

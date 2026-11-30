@@ -981,6 +981,9 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             first = m_g->firstPts;
             LeaveCriticalSection( &m_g->lock );
         }
+        if( m_g )
+            Log::Write( "GPU: audio start pts %.3f, first video %.3f, ready %ld, preroll %lu ms",
+                        pts, first, m_g->ready, GetTickCount() - waitStart );
         double gap = first >= 0 && pts >= 0 ? pts - first : 0.0;
         if( gap > 0.1 && gap < 25.0 )
         {
