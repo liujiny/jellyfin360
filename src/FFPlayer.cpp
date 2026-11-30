@@ -108,13 +108,14 @@ FFPlayer::FFPlayer()
       m_voice( NULL ), m_voiceRate( 0 ), m_voiceChannels( 0 ), m_audioNext( 0 ), m_samplesAtBase( 0 ),
       m_audioBasePts( 0 ), m_audioStarted( 0 ), m_quit( 0 ), m_seekRequest( 0 ), m_seekTarget( 0 ),
       m_flushing( 0 ), m_decodersParked( 0 ), m_current( 0 ), m_stream( NULL ), m_subWanted( -1 ), m_subChanged( 0 ), m_file( INVALID_HANDLE_VALUE ), m_streamPos( 0 ),
-      m_streamSize( -1 ), m_media( NULL ), m_hasAudio( false ), m_hasVideo( false ), m_lastShowTick( 0 ), m_duration( 0 ), m_startSeconds( 0 ), m_timeOffset( 0 ),
+      m_streamSize( -1 ), m_media( NULL ), m_hasAudio( false ), m_hasVideo( false ), m_frameLimit( BASE_FRAME_COUNT ), m_lastShowTick( 0 ), m_duration( 0 ), m_startSeconds( 0 ), m_timestampOrigin( 0 ), m_timeOffset( 0 ),
       m_active( false ), m_opened( 0 ), m_ended( 0 ), m_paused( false ), m_wallStart( 0 ), m_wallBase( 0 ),
-      m_lastPts( 0 ), m_decoded( 0 ), m_dropped( 0 ), m_shown( 0 ), m_catchups( 0 ), m_bytesRead( 0 ), m_skippingB( false ), m_catchLevel( 0 ), m_seekFloor( -1.0 ), m_reachingFloor( 0 ), m_speedTest( false ),
+      m_lastPts( 0 ), m_loopPeak( 0 ), m_loopUpdate( 0 ), m_loopDraw( 0 ), m_loopWait( 0 ), m_loopPresent( 0 ), m_presentPeak( 0 ), m_presentStalls( 0 ), m_decoded( 0 ), m_dropped( 0 ), m_shown( 0 ), m_catchups( 0 ), m_lateDrops( 0 ), m_displayDrops( 0 ), m_decodePeakMs( 0 ), m_uploadPeakMs( 0 ), m_holds( 0 ), m_holdPeakMs( 0 ), m_dropsAtLastShow( 0 ), m_lastCadenceTick( 0 ), m_renderTick( 0 ), m_spanRenderGap( 0 ), m_spanEmpty( 0 ), m_spanAwait( 0 ), m_previousRenderState( 0 ), m_holdRenderGap( 0 ), m_holdEmptyMs( 0 ), m_holdAwaitMs( 0 ), m_holdClockMs( 0 ), m_holdPtsMs( 0 ), m_clockAtLastShow( -1.0 ), m_bytesRead( 0 ), m_skippingB( false ), m_catchLevel( 0 ), m_seekFloor( -1.0 ), m_reachingFloor( 0 ), m_speedTest( false ),
       m_aspect( ASPECT_AUTO ), m_pixelAspect( 1.0 ), m_tvAspect( 16.0f / 9.0f ), m_screenSaverOff( false ), m_connectionLost( 0 ),
       m_statsTick( 0 )
 {
-    m_tex[0] = m_tex[1] = m_tex[2] = NULL;
+    memset( m_tex, 0, sizeof m_tex );
+    m_texSlot = 0;
     m_threads[0] = m_threads[1] = m_threads[2] = NULL;
     InitializeCriticalSection( &m_lock );
     m_videoData = CreateEvent( NULL, FALSE, FALSE, NULL );
@@ -128,9 +129,10 @@ FFPlayer::FFPlayer()
 FFPlayer::~FFPlayer()
 {
     Stop();
-    for( int i = 0; i < 3; ++i )
-        if( m_tex[i] )
-            m_tex[i]->Release();
+    for( int slot = 0; slot < 2; ++slot )
+        for( int i = 0; i < 3; ++i )
+            if( m_tex[slot][i] )
+                m_tex[slot][i]->Release();
     if( m_vs )   m_vs->Release();
     if( m_ps )   m_ps->Release();
     if( m_decl ) m_decl->Release();
@@ -201,10 +203,11 @@ bool FFPlayer::CreateShaders()
 // Opening / stopping (render thread)
 //--------------------------------------------------------------------------------------
 void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std::wstring>& labels,
-                     const std::string& headers, double startSeconds, double timeOffset, double durationHint )
+                     const std::string& headers, double startSeconds, double timeOffset, double durationHint, double timestampOrigin )
 {
     Stop();
     m_timeOffset = timeOffset;
+    m_timestampOrigin = timestampOrigin;
     m_urls = urls;
     m_labels = labels;
     m_headers = headers;
@@ -219,6 +222,11 @@ void FFPlayer::Open( const std::vector<std::string>& urls, const std::vector<std
     m_duration = durationHint;
     m_lastPts = startSeconds;
     m_decoded = m_dropped = m_shown = m_catchups = 0;
+    m_lateDrops = m_displayDrops = m_decodePeakMs = m_uploadPeakMs = 0;
+    m_loopPeak = m_loopUpdate = m_loopDraw = m_loopWait = m_loopPresent = m_presentPeak = m_presentStalls = 0;
+    m_holds = m_holdPeakMs = m_dropsAtLastShow = 0;
+    m_holdRenderGap = m_holdEmptyMs = m_holdAwaitMs = m_holdClockMs = m_holdPtsMs = 0;
+    m_lastCadenceTick = 0;
     m_catchLevel = 0;
     m_bytesRead = 0;
     m_skippingB = false;
@@ -455,11 +463,15 @@ bool FFPlayer::OpenMedia( std::string& error )
         }
 
         FgInfo info;
+        fg_set_timestamp_origin( m_media, m_timestampOrigin );
         fg_get_info( m_media, &info );
         if( info.duration > 0 && m_timeOffset == 0 )
             m_duration = info.duration;
         m_hasAudio = info.hasAudio && m_xaudio;
         m_hasVideo = info.hasVideo != 0;
+        // Keep more decoded frames ready at 720p to absorb brief decoder stalls.
+        m_frameLimit = info.width >= 1200 && info.width <= 1280 && info.height <= 720
+                     ? FRAME_COUNT : BASE_FRAME_COUNT;
         if( info.pixelAspect > 0.25 && info.pixelAspect < 4.0 )
             m_pixelAspect = info.pixelAspect;
         wchar_t buf[160];
@@ -580,6 +592,7 @@ void FFPlayer::DoSeek( double seconds )
     else
         Log::Write( "Seek to %.1f s", seconds );
     m_lastPts = seconds;
+    m_lastCadenceTick = 0;
     m_wallBase = seconds;
     m_wallStart = GetTickCount();
     // The demuxer lands on the keyframe before the target (up to ~10 s early in some
@@ -696,7 +709,10 @@ void FFPlayer::VideoLoop()
             draining = true;
 
         FgPicture pic;
+        const DWORD decodeStart = GetTickCount();
         int got = fg_decode_video( m_media, pkt, &pic );
+        const LONG decodeMs = (LONG)( GetTickCount() - decodeStart );
+        if( decodeMs > m_decodePeakMs ) m_decodePeakMs = decodeMs;
         fg_free_packet( pkt );
         if( got <= 0 )
         {
@@ -751,13 +767,14 @@ void FFPlayer::VideoLoop()
         if( late > 0.5 && GetTickCount() - m_lastShowTick < 500 )
         {
             InterlockedIncrement( &m_dropped );
+            InterlockedIncrement( &m_lateDrops );
             continue;
         }
 
         int slot = -1;
         while( slot < 0 && !m_quit && !m_flushing )
         {
-            for( int i = 0; i < FRAME_COUNT && slot < 0; ++i )
+            for( int i = 0; i < m_frameLimit && slot < 0; ++i )
                 if( !m_frames[i].ready )
                     slot = i;
             if( slot < 0 )
@@ -887,7 +904,7 @@ bool FFPlayer::SubmitAudio( const short* pcm, int bytes, double pts, int rate, i
             int ready = 0;
             for( int i = 0; i < FRAME_COUNT; ++i )
                 ready += m_frames[i].ready ? 1 : 0;
-            if( ready >= FRAME_COUNT - 1 )
+            if( ready >= m_frameLimit - 1 )
                 break;
             Sleep( 5 );
         }
@@ -1026,6 +1043,7 @@ void FFPlayer::TogglePause()
     if( !m_active || !m_opened )
         return;
     m_paused = !m_paused;
+    m_lastCadenceTick = 0;
     if( m_voice )
     {
         if( m_paused )
@@ -1062,47 +1080,53 @@ void FFPlayer::SeekAbsolute( double seconds )
 
 void FFPlayer::EnsureTextures( int w, int h )
 {
-    if( w == m_texW && h == m_texH && m_tex[0] )
+    if( w == m_texW && h == m_texH && m_tex[0][0] && m_tex[0][1] && m_tex[0][2]
+        && m_tex[1][0] && m_tex[1][1] && m_tex[1][2] )
         return;
+    for( int slot = 0; slot < 2; ++slot )
     for( int i = 0; i < 3; ++i )
     {
-        if( m_tex[i] )
-            m_tex[i]->Release();
-        m_tex[i] = NULL;
+        if( m_tex[slot][i] )
+            m_tex[slot][i]->Release();
+        m_tex[slot][i] = NULL;
         int tw = i ? w / 2 : w;
         int th = i ? h / 2 : h;
-        m_device->CreateTexture( tw, th, 1, 0, D3DFMT_LIN_L8, 0, &m_tex[i], NULL );
+        m_device->CreateTexture( tw, th, 1, 0, D3DFMT_LIN_L8, 0, &m_tex[slot][i], NULL );
     }
+    m_haveFrame = false;
     m_texW = w;
     m_texH = h;
     Log::Write( "Video textures %dx%d", w, h );
 }
 
-void FFPlayer::Upload( const Frame& f )
+bool FFPlayer::Upload( const Frame& f )
 {
     EnsureTextures( f.width, f.height );
+    const int slot = 1 - m_texSlot;
     const BYTE* src = &f.data[0];
     for( int i = 0; i < 3; ++i )
     {
-        if( !m_tex[i] )
-            return;
+        if( !m_tex[slot][i] )
+            return false;
         int pw = i ? f.width / 2 : f.width;
         int ph = i ? f.height / 2 : f.height;
-        m_tex[i]->BlockUntilNotBusy();    // the GPU may still be drawing last frame from it
+        m_tex[slot][i]->BlockUntilNotBusy();    // the GPU may still be drawing last frame from it
         D3DLOCKED_RECT lr;
-        if( FAILED( m_tex[i]->LockRect( 0, &lr, NULL, 0 ) ) )
-            return;
+        if( FAILED( m_tex[slot][i]->LockRect( 0, &lr, NULL, 0 ) ) )
+            return false;
         BYTE* dst = (BYTE*)lr.pBits;
         // Plain memcpy: texture memory is write-combined, and XMemCpy's dcbz faults on it.
         for( int y = 0; y < ph; ++y, dst += lr.Pitch, src += pw )
             memcpy( dst, src, pw );
-        m_tex[i]->UnlockRect( 0 );
+        m_tex[slot][i]->UnlockRect( 0 );
     }
     m_frameW = f.width;
     m_frameH = f.height;
     m_frameColorspace = f.colorspace;
     m_frameFullRange = f.fullRange;
+    m_texSlot = slot;
     m_haveFrame = true;
+    return true;
 }
 
 void FFPlayer::RenderFrame( const D3DRECT& screen )
@@ -1110,6 +1134,22 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     if( !m_active )
         return;
 
+    const DWORD now = GetTickCount();
+    if( !m_lastCadenceTick || m_paused )
+        m_spanRenderGap = m_spanEmpty = m_spanAwait = 0;
+    else if( m_renderTick )
+    {
+        const DWORD elapsed = now - m_renderTick;
+        if( elapsed > m_spanRenderGap ) m_spanRenderGap = elapsed;
+        // A long render-loop gap cannot be attributed to queue state at either endpoint.
+        if( elapsed <= 34 )
+        {
+            if( m_previousRenderState == 1 ) m_spanEmpty += elapsed;
+            if( m_previousRenderState == 2 ) m_spanAwait += elapsed;
+        }
+    }
+    m_renderTick = now;
+    m_previousRenderState = 1;
     double clock = Clock();
     EnterCriticalSection( &m_lock );
     int pick = -1;
@@ -1117,7 +1157,10 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     {
         if( !m_frames[i].ready )
             continue;
-        bool due = clock < 0 ? !m_haveFrame : m_frames[i].pts <= clock + 0.005;
+        m_previousRenderState = 2;
+        // Let the decoded queue fill while audio prerolls. Showing a
+        // preview frame here makes it hold until the audio clock starts.
+        bool due = clock >= 0 && m_frames[i].pts <= clock + 0.005;
         if( !due )
             continue;
         if( pick < 0 )
@@ -1129,15 +1172,56 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
                 pick = i;
             m_frames[older].ready = 0;
             InterlockedIncrement( &m_dropped );
+            InterlockedIncrement( &m_displayDrops );
         }
     }
     if( pick >= 0 )
     {
-        Upload( m_frames[pick] );
-        m_lastPts = m_frames[pick].pts;
-        m_lastShowTick = GetTickCount();
+        m_previousRenderState = 0;
+        const DWORD uploadStart = GetTickCount();
+        const bool uploaded = Upload( m_frames[pick] );
+        const LONG uploadMs = (LONG)( GetTickCount() - uploadStart );
+        if( uploadMs > m_uploadPeakMs ) m_uploadPeakMs = uploadMs;
+        if( uploaded )
+        {
+            const DWORD shownAt = GetTickCount();
+            const LONG drops = m_dropped;
+            const double pts = m_frames[pick].pts;
+            const double expectedMs = ( pts - m_lastPts ) * 1000.0;
+            if( !m_paused && clock >= 0 && m_clockAtLastShow >= 0
+                && m_lastCadenceTick && m_lastPts >= 0 && expectedMs > 0
+                && expectedMs <= 125 && drops == m_dropsAtLastShow )
+            {
+                const DWORD gap = shownAt - m_lastCadenceTick;
+                if( gap > expectedMs + 25 )
+                {
+                    ++m_holds;
+                    if( gap > (DWORD)m_holdPeakMs )
+                    {
+                        m_holdPeakMs = (LONG)gap;
+                        m_holdRenderGap = (LONG)m_spanRenderGap;
+                        m_holdEmptyMs = (LONG)m_spanEmpty;
+                        m_holdAwaitMs = (LONG)m_spanAwait;
+                        m_holdPtsMs = (LONG)( expectedMs + 0.5 );
+                        m_holdClockMs = clock >= 0 && m_clockAtLastShow >= 0
+                                      ? (LONG)( ( clock - m_clockAtLastShow ) * 1000.0 ) : -1;
+                    }
+                }
+            }
+            m_spanRenderGap = m_spanEmpty = m_spanAwait = 0;
+            m_clockAtLastShow = clock;
+            m_dropsAtLastShow = drops;
+            m_lastPts = pts;
+            m_lastCadenceTick = m_paused ? 0 : shownAt;
+            m_lastShowTick = shownAt;
+            InterlockedIncrement( &m_shown );
+        }
+        else
+        {
+            InterlockedIncrement( &m_displayDrops );
+            InterlockedIncrement( &m_dropped );
+        }
         m_frames[pick].ready = 0;
-        InterlockedIncrement( &m_shown );
     }
     LeaveCriticalSection( &m_lock );
     if( pick >= 0 )
@@ -1181,7 +1265,7 @@ void FFPlayer::RenderFrame( const D3DRECT& screen )
     m_device->SetPixelShaderConstantF( 3, levels, 1 );
     for( int i = 0; i < 3; ++i )
     {
-        m_device->SetTexture( i, m_tex[i] );
+        m_device->SetTexture( i, m_tex[m_texSlot][i] );
         m_device->SetSamplerState( i, D3DSAMP_MINFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR );
         m_device->SetSamplerState( i, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP );
@@ -1226,12 +1310,46 @@ std::wstring FFPlayer::MediaInfo() const
     return m_info + via;
 }
 
+void FFPlayer::RecordRenderLoop( DWORD update, DWORD draw, DWORD wait, DWORD present )
+{
+    if( !m_opened || m_paused || !m_haveFrame )
+        return;
+    if( present > m_presentPeak ) m_presentPeak = present;
+    if( present >= 100 ) ++m_presentStalls;
+    const DWORD total = update + draw + wait + present;
+    if( total <= m_loopPeak )
+        return;
+    m_loopPeak = total;
+    m_loopUpdate = update;
+    m_loopDraw = draw;
+    m_loopWait = wait;
+    m_loopPresent = present;
+}
+
 void FFPlayer::GetStats( Stats& s )
 {
+    s.loopPeak = m_loopPeak;
+    s.loopUpdate = m_loopUpdate;
+    s.loopDraw = m_loopDraw;
+    s.loopWait = m_loopWait;
+    s.loopPresent = m_loopPresent;
+    s.presentPeak = m_presentPeak;
+    s.presentStalls = m_presentStalls;
     s.decoded = m_decoded;
     s.shown = m_shown;
     s.dropped = m_dropped;
     s.catchups = m_catchups;
+    s.lateDrops = m_lateDrops;
+    s.displayDrops = m_displayDrops;
+    s.decodePeakMs = m_decodePeakMs;
+    s.uploadPeakMs = m_uploadPeakMs;
+    s.holds = m_holds;
+    s.holdPeakMs = m_holdPeakMs;
+    s.holdRenderGap = m_holdRenderGap;
+    s.holdEmptyMs = m_holdEmptyMs;
+    s.holdAwaitMs = m_holdAwaitMs;
+    s.holdClockMs = m_holdClockMs;
+    s.holdPtsMs = m_holdPtsMs;
     s.bytesRead = m_bytesRead;
     s.width = m_frameW;
     s.height = m_frameH;

@@ -66,6 +66,7 @@ void     fg_set_audio_track( int containerIndex );
 /* name: shown in logs/probing only. Returns NULL and fills err on failure. */
 FgMedia* fg_open( FgSource* src, const char* name, char* err, int errSize );
 void     fg_close( FgMedia* m );
+void     fg_set_timestamp_origin( FgMedia* m, double seconds );
 void     fg_get_info( FgMedia* m, FgInfo* info );
 
 /* Reads the next packet. Returns its type, 0 at end of stream, <0 on error. */

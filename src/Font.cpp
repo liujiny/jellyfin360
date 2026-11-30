@@ -26,7 +26,12 @@ namespace
         "}\n";
     const char* PS =
         "sampler2D glyphs : register( s0 );\n"
-        "float4 main( float2 uv : TEXCOORD0, float4 color : COLOR0 ) : COLOR { return tex2D( glyphs, uv ) * color; }\n";
+        "float4 alphaOnly : register( c0 );\n"
+        "float4 main( float2 uv : TEXCOORD0, float4 color : COLOR0 ) : COLOR\n"
+        "{\n"
+        "    float4 texel = tex2D( glyphs, uv );\n"
+        "    return float4( lerp( texel.rgb, 1.0, alphaOnly.x ), texel.a ) * color;\n"
+        "}\n";
 
     struct Vertex
     {
@@ -92,7 +97,7 @@ void Font::Startup( IDirect3DDevice9* device )
 }
 
 Font::Font()
-    : m_texture( NULL ), m_glyphs( NULL ), m_translator( NULL ), m_maxChar( 0 ), m_cellHeight( 0 ), m_lineAdvance( 0 ),
+    : m_fallback( NULL ), m_alphaOnly( false ), m_texture( NULL ), m_glyphs( NULL ), m_translator( NULL ), m_maxChar( 0 ), m_cellHeight( 0 ), m_lineAdvance( 0 ),
       m_texW( 1 ), m_texH( 1 ), m_scaleX( g_squeeze ), m_scaleY( 1 ), m_beginCount( 0 )
 {
     SetWindow( 0, 0, (LONG)g_screenW, (LONG)g_screenH );
@@ -134,6 +139,11 @@ HRESULT Font::Create( const char* path )
     fseek( f, 0, SEEK_END );
     long size = ftell( f );
     fseek( f, 0, SEEK_SET );
+    if( size <= 20 || size > 16 * 1024 * 1024 )
+    {
+        fclose( f );
+        return E_FAIL;
+    }
     BYTE* data = new BYTE[size];
     size_t got = fread( data, 1, size, f );
     fclose( f );
@@ -141,8 +151,10 @@ HRESULT Font::Create( const char* path )
     HRESULT hr = E_FAIL;
     const BYTE* p = data;
     const BYTE* end = data + got;
-    if( got > 20 && memcmp( p, "M3FN", 4 ) == 0 && p[7] == 1 )
+    if( got > 20 && memcmp( p, "M3FN", 4 ) == 0 && ( p[7] == 1 || p[7] == 2 ) )
     {
+        m_alphaOnly = p[7] == 2;
+        const unsigned bytesPerPixel = m_alphaOnly ? 1 : 4;
         p += 8;
         m_cellHeight = Read16( p );
         m_lineAdvance = Read16( p );
@@ -150,7 +162,7 @@ HRESULT Font::Create( const char* path )
         m_texH = Read16( p );
         m_maxChar = Read16( p );
         int count = Read16( p );
-        size_t need = ( m_maxChar + 1 ) * 2 + count * 10 + (size_t)m_texW * m_texH * 4;
+        size_t need = ( m_maxChar + 1 ) * 2 + count * 10 + (size_t)m_texW * m_texH * bytesPerPixel;
         if( count > 0 && (size_t)( end - p ) >= need )
         {
             m_translator = new WORD[m_maxChar + 1];
@@ -169,15 +181,16 @@ HRESULT Font::Create( const char* path )
                 m_glyphs[i].offset = (SHORT)Read16( p );
                 m_glyphs[i].advance = Read16( p );
             }
-            // A, R, G, B bytes are exactly a big-endian D3DFMT_A8R8G8B8 texel.
-            if( SUCCEEDED( g_device->CreateTexture( m_texW, m_texH, 1, 0, D3DFMT_LIN_A8R8G8B8, D3DPOOL_DEFAULT,
+            const D3DFORMAT format = m_alphaOnly ? D3DFMT_LIN_A8 : D3DFMT_LIN_A8R8G8B8;
+            const size_t rowBytes = (size_t)m_texW * bytesPerPixel;
+            if( SUCCEEDED( g_device->CreateTexture( m_texW, m_texH, 1, 0, format, D3DPOOL_DEFAULT,
                                                     &m_texture, NULL ) ) )
             {
                 D3DLOCKED_RECT lr;
                 if( SUCCEEDED( m_texture->LockRect( 0, &lr, NULL, 0 ) ) )
                 {
                     for( int y = 0; y < m_texH; ++y )
-                        memcpy( (BYTE*)lr.pBits + y * lr.Pitch, p + (size_t)y * m_texW * 4, m_texW * 4 );
+                        memcpy( (BYTE*)lr.pBits + y * lr.Pitch, p + y * rowBytes, rowBytes );
                     m_texture->UnlockRect( 0 );
                     hr = S_OK;
                 }
@@ -194,6 +207,22 @@ const Font::Glyph& Font::GlyphFor( wchar_t c ) const
 {
     int index = (int)c <= m_maxChar ? m_translator[c] : m_translator['?' <= m_maxChar ? '?' : 0];
     return m_glyphs[index];
+}
+
+const Font& Font::FontFor( wchar_t c ) const
+{
+    if( m_fallback && m_fallback->m_texture && (int)c <= m_fallback->m_maxChar &&
+        m_fallback->m_translator[c] != m_fallback->m_translator[L'?'] &&
+        ( (int)c > m_maxChar || m_translator[c] == m_translator[L'?'] ) )
+        return *m_fallback;
+    return *this;
+}
+
+void Font::BindTexture() const
+{
+    const float alphaOnly[4] = { m_alphaOnly ? 1.0f : 0.0f, 0, 0, 0 };
+    g_device->SetTexture( 0, m_texture );
+    g_device->SetPixelShaderConstantF( 0, alphaOnly, 1 );
 }
 
 void Font::Begin()
@@ -215,7 +244,7 @@ void Font::Apply()
     g_device->SetVertexShader( g_vs );
     g_device->SetPixelShader( g_ps );
     g_device->SetVertexShaderConstantF( 0, scale, 1 );
-    g_device->SetTexture( 0, m_texture );
+    BindTexture();
     g_device->SetSamplerState( 0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR );
     g_device->SetSamplerState( 0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR );
     g_device->SetSamplerState( 0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP );
@@ -242,7 +271,8 @@ void Font::Restore()
 
 void Font::GetTextExtent( const wchar_t* text, float* width, float* height, BOOL firstLineOnly ) const
 {
-    int lineWidth = 0, widest = 0, lines = 1;
+    float lineWidth = 0, widest = 0;
+    int lines = 1;
     for( ; text && *text; ++text )
     {
         if( *text == L'\n' )
@@ -255,8 +285,10 @@ void Font::GetTextExtent( const wchar_t* text, float* width, float* height, BOOL
         }
         if( *text == L'\r' )
             continue;
-        const Glyph& g = GlyphFor( *text );
-        lineWidth += g.offset + g.advance;
+        const Font& font = FontFor( *text );
+        const Glyph& g = font.GlyphFor( *text );
+        const float fit = ( &font == this ) ? 1.0f : (float)m_lineAdvance / font.m_cellHeight;
+        lineWidth += fit * ( g.offset + g.advance );
         if( lineWidth > widest )
             widest = lineWidth;
     }
@@ -296,10 +328,8 @@ void Font::DrawText( float x, float y, DWORD color, const wchar_t* text, DWORD f
 
     float r = ( ( color >> 16 ) & 255 ) / 255.0f, g = ( ( color >> 8 ) & 255 ) / 255.0f;
     float b = ( color & 255 ) / 255.0f, a = ( color >> 24 ) / 255.0f;
-    float h = m_cellHeight * m_scaleY;
-    float invW = 1.0f / m_texW, invH = 1.0f / m_texH;
-
     Apply();
+    const Font* bound = this;
     float limit = originX + maxWidth;       // where truncated text must end
     int quads = 0, dotsLeft = 0;
     bool lineStart = true;
@@ -337,23 +367,36 @@ void Font::DrawText( float x, float y, DWORD color, const wchar_t* text, DWORD f
                 continue;
         }
 
-        const Glyph& gl = GlyphFor( c );
-        float offset = m_scaleX * gl.offset, width = m_scaleX * gl.width;
+        const Font& font = FontFor( c );
+        const Glyph& gl = font.GlyphFor( c );
+        const float fit = ( &font == this ) ? 1.0f : (float)m_lineAdvance / font.m_cellHeight;
+        const float offset = m_scaleX * fit * gl.offset, width = m_scaleX * fit * gl.width;
         if( !dotsLeft && ( flags & FONT_TRUNCATED ) && cursorX + offset + width + dotsWidth > limit )
         {
             dotsLeft = 3;       // no room for this letter and "...": end with the dots
             continue;
         }
 
-        float x0 = cursorX + offset, x1 = x0 + width, y0 = cursorY, y1 = cursorY + h;
+        if( &font != bound )
+        {
+            if( quads )
+                g_device->DrawPrimitiveUP( D3DPT_TRIANGLELIST, quads * 2, g_vertices, sizeof( Vertex ) );
+            quads = 0;
+            font.BindTexture();
+            bound = &font;
+        }
+        const float height = font.m_cellHeight * fit;
+        const float invW = 1.0f / font.m_texW, invH = 1.0f / font.m_texH;
+        const float y0 = cursorY + ( m_cellHeight - height ) * 0.5f * m_scaleY;
+        const float x0 = cursorX + offset, x1 = x0 + width, y1 = y0 + height * m_scaleY;
         float u0 = gl.x * invW, u1 = ( gl.x + gl.width ) * invW;
-        float v0 = gl.y * invH, v1 = ( gl.y + m_cellHeight ) * invH;
+        float v0 = gl.y * invH, v1 = ( gl.y + font.m_cellHeight ) * invH;
         Vertex* q = &g_vertices[quads * 6];
         Vertex corners[4] = { { x0, y0, 0, 1, u0, v0, r, g, b, a }, { x1, y0, 0, 1, u1, v0, r, g, b, a },
                               { x0, y1, 0, 1, u0, v1, r, g, b, a }, { x1, y1, 0, 1, u1, v1, r, g, b, a } };
         q[0] = corners[0]; q[1] = corners[1]; q[2] = corners[2];
         q[3] = corners[1]; q[4] = corners[3]; q[5] = corners[2];
-        cursorX += offset + m_scaleX * gl.advance;
+        cursorX += offset + m_scaleX * fit * gl.advance;
 
         if( ++quads == MAX_GLYPHS_PER_DRAW )
         {

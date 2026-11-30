@@ -103,11 +103,6 @@ void PlayerScreen::Update( Pad* pad )
         return;
     }
 
-    if( m_host->ShowStats() && !m_cpu->Running() )
-        m_cpu->Start();
-    else if( !m_host->ShowStats() && m_cpu->Running() )
-        m_cpu->Stop();
-
     if( m_menuOpen )
     {
         UpdateMenu( pressed );
@@ -510,7 +505,7 @@ void PlayerScreen::RenderStats( float renderMs )
     MEMORYSTATUS mem;
     GlobalMemoryStatus( &mem );
 
-    wchar_t lines[9][160];
+    wchar_t lines[15][160];
     swprintf_s( lines[0], L"Video     %s", m_player->MediaInfo().c_str() );
     swprintf_s( lines[1], L"Frames    %ld decoded   %ld shown   %ld dropped   %ld catch-ups%s", st.decoded, st.shown,
                 st.dropped, st.catchups, st.skippingB ? L"   (skipping B-frames)" : L"" );
@@ -518,20 +513,26 @@ void PlayerScreen::RenderStats( float renderMs )
     swprintf_s( lines[3], L"Buffers   video %d packets   audio %d packets   %d ms queued", st.videoPackets,
                 st.audioPackets, st.audioBufferedMs );
     swprintf_s( lines[4], L"Input     %.2f Mbit/s   %.1f MB read", m_mbps, st.bytesRead / 1048576.0 );
-    swprintf_s( lines[5], L"CPU       %2.0f%%  %2.0f%%  |  %2.0f%%  %2.0f%%  |  %2.0f%%  %2.0f%%     (core 0 | 1 | 2)",
-                m_cpu->Busy( 0 ) * 100, m_cpu->Busy( 1 ) * 100, m_cpu->Busy( 2 ) * 100, m_cpu->Busy( 3 ) * 100,
-                m_cpu->Busy( 4 ) * 100, m_cpu->Busy( 5 ) * 100 );
-    swprintf_s( lines[6], L"Memory    %u MB free of %u MB", (unsigned)( mem.dwAvailPhys >> 20 ), (unsigned)( mem.dwTotalPhys >> 20 ) );
-    swprintf_s( lines[7], L"Colour    %s   brightness %+d", m_player->ColorInfo().c_str(), m_host->Brightness() );
-    swprintf_s( lines[8], L"Mode      %s", m_host->StatsMode().c_str() );
+    swprintf_s( lines[5], L"Memory    %u MB free of %u MB", (unsigned)( mem.dwAvailPhys >> 20 ), (unsigned)( mem.dwTotalPhys >> 20 ) );
+    swprintf_s( lines[6], L"Drops     %ld late   %ld display", st.lateDrops, st.displayDrops );
+    swprintf_s( lines[7], L"Mode      %s", m_host->StatsMode().c_str() );
 
-    Draw::Rect( 30, 30, 840, 30 + 22 + 9 * 24, 0xC0000000 );
+    swprintf_s( lines[8], L"Peak      decode %ld ms   upload %ld ms", st.decodePeakMs, st.uploadPeakMs );
+
+    swprintf_s( lines[9], L"Colour    %s   brightness %+d", m_player->ColorInfo().c_str(), m_host->Brightness() );
+    swprintf_s( lines[10], L"Holds    %ld without drops   longest %ld ms", st.holds, st.holdPeakMs );
+    swprintf_s( lines[11], L"Longest hold   render gap %ld   empty %ld   early %ld ms", st.holdRenderGap, st.holdEmptyMs, st.holdAwaitMs );
+    swprintf_s( lines[12], L"Hold timing   clock +%ld ms   video PTS +%ld ms", st.holdClockMs, st.holdPtsMs );
+    swprintf_s( lines[13], L"Loop peak %lu ms: update %lu draw %lu wait %lu present %lu",
+                st.loopPeak, st.loopUpdate, st.loopDraw, st.loopWait, st.loopPresent );
+    swprintf_s( lines[14], L"Present peak %lu ms   stalls >=100 ms: %lu", st.presentPeak, st.presentStalls );
+    Draw::Rect( 30, 30, 840, 30 + 22 + 15 * 24, 0xC0000000 );
     D3DRECT full = { 0, 0, 1280, 720 };
     m_font->SetWindow( full );
     m_font->Begin();
     m_font->SetScaleFactors( 0.85f, 0.85f );
-    for( int i = 0; i < 9; ++i )
-        m_font->DrawText( 44, 40.0f + i * 24, i == 5 ? m_accent : COLOR_TEXT, lines[i], FONT_TRUNCATED, 780 );
+    for( int i = 0; i < 15; ++i )
+        m_font->DrawText( 44, 40.0f + i * 24, COLOR_TEXT, lines[i], FONT_TRUNCATED, 780 );
     m_font->SetScaleFactors( 1.0f, 1.0f );
     m_font->End();
     m_font->SetWindow( SafeArea() );

@@ -125,11 +125,12 @@ namespace Jellyfin
         double              viewOffset;   // resume point, seconds
         bool                directPlay;   // server agrees the file can be played as-is
         std::string         directUrl;    // absolute URL of the file (static stream)
+        double              transcodeTimestampOrigin; // absolute PTS origin for a restarted conversion
         std::string         transcodeUrl; // absolute URL of the H.264/AAC conversion (empty if not offered)
         std::vector<Stream> streams;
 
         Media() : ok( false ), width( 0 ), height( 0 ), bitrate( 0 ), duration( 0 ), viewOffset( 0 ),
-                  directPlay( false ) {}
+                  directPlay( false ), transcodeTimestampOrigin( 0 ) {}
 
         const Stream* SelectedStream( int streamType ) const
         {

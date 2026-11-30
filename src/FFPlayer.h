@@ -29,7 +29,7 @@ public:
     // starts mid-movie); durationHint is for streams that don't know their length.
     void Open( const std::vector<std::string>& urls, const std::vector<std::wstring>& labels,
                const std::string& headers, double startSeconds = 0.0, double timeOffset = 0.0,
-               double durationHint = 0.0 );
+               double durationHint = 0.0, double timestampOrigin = 0.0 );
     void Stop();
     bool IsActive() const { return m_active; }
 
@@ -51,6 +51,8 @@ public:
     struct Stats
     {
         long    decoded, shown, dropped, catchups;
+        long    lateDrops, displayDrops, decodePeakMs, uploadPeakMs, holds, holdPeakMs, holdRenderGap, holdEmptyMs, holdAwaitMs, holdClockMs, holdPtsMs;
+        DWORD   loopPeak, loopUpdate, loopDraw, loopWait, loopPresent, presentPeak, presentStalls;
         int     videoPackets, audioPackets;
         int     audioBufferedMs;
         __int64 bytesRead;
@@ -58,6 +60,7 @@ public:
         bool    skippingB;
     };
     void         GetStats( Stats& s );
+    void         RecordRenderLoop( DWORD update, DWORD draw, DWORD wait, DWORD present );
     std::wstring MediaInfo() const;     // "h264 1280x720 / aac  [direct play]"
     bool         Failed() const { return !m_error.empty() && !m_active; }
     const std::string& Error() const { return m_error; }
@@ -109,7 +112,7 @@ private:
         int               colorspace, fullRange;
         volatile LONG     ready;
     };
-    enum { FRAME_COUNT = 4 };
+    enum { BASE_FRAME_COUNT = 4, FRAME_COUNT = 8 };
 
     // --- audio ---
     bool   SubmitAudio( const short* pcm, int bytes, double pts, int rate, int channels );
@@ -118,13 +121,14 @@ private:
     // --- rendering ---
     bool   CreateShaders();
     void   EnsureTextures( int w, int h );
-    void   Upload( const Frame& f );
+    bool   Upload( const Frame& f );
 
     IDirect3DDevice9*          m_device;
     IDirect3DVertexShader9*    m_vs;
     IDirect3DPixelShader9*     m_ps;
     IDirect3DVertexDeclaration9* m_decl;
-    IDirect3DTexture9*         m_tex[3];
+    IDirect3DTexture9*         m_tex[2][3];
+    int                       m_texSlot;
     int                        m_texW, m_texH;
     bool                       m_haveFrame;     // textures hold a picture
     int                        m_frameW, m_frameH;
@@ -195,9 +199,11 @@ private:
     FgMedia*                   m_media;
     bool                       m_hasAudio;
     bool                       m_hasVideo;
+    int                        m_frameLimit;
     volatile DWORD             m_lastShowTick;   // when the render thread last showed a new frame
     double                     m_duration;
     double                     m_startSeconds;
+    double                     m_timestampOrigin;
     double                     m_timeOffset;
 
     bool                       m_active;
@@ -210,8 +216,17 @@ private:
     std::string                m_error;
     std::wstring               m_info;          // "h264 1280x720 / ac3"
 
+    DWORD                      m_loopPeak, m_loopUpdate, m_loopDraw, m_loopWait, m_loopPresent, m_presentPeak, m_presentStalls;
+
     // stats
     volatile LONG              m_decoded, m_dropped, m_shown, m_catchups;
+    volatile LONG              m_lateDrops, m_displayDrops, m_decodePeakMs, m_uploadPeakMs, m_holds, m_holdPeakMs;
+    LONG                       m_dropsAtLastShow;
+    DWORD                      m_lastCadenceTick;
+    DWORD                      m_renderTick, m_spanRenderGap, m_spanEmpty, m_spanAwait;
+    int                        m_previousRenderState;
+    LONG                       m_holdRenderGap, m_holdEmptyMs, m_holdAwaitMs, m_holdClockMs, m_holdPtsMs;
+    double                     m_clockAtLastShow;
     volatile __int64           m_bytesRead;
     bool                       m_skippingB;     // video thread only
     int                        m_catchLevel;    // fg_set_fast level in use (video thread)

@@ -4,6 +4,7 @@
 #include "JellyfinApi.h"
 #include "Http.h"
 #include "Json.h"
+#include "Xml.h"
 #include "Log.h"
 
 namespace
@@ -170,7 +171,7 @@ namespace
         else if( !s["DisplayLanguage"].Str().empty() )
             shortName = s["DisplayLanguage"].WStr();
         else if( !st.language.empty() )
-            shortName = std::wstring( st.language.begin(), st.language.end() );
+            shortName = Xml::Utf8ToWide( st.language );
         else if( !s["Title"].Str().empty() )
             shortName = s["Title"].WStr();
         else
@@ -555,7 +556,47 @@ Jellyfin::Media Jellyfin::Client::GetMedia( const std::string& itemId, const Pla
                   "&playSessionId=" + m.playSessionId + key;
     std::string t = src["TranscodingUrl"].Str();
     if( !t.empty() )
+    {
+        // PlaybackInfo's codec profile can leave the generated stream at the
+        // source resolution. Apply the preset bounds to the stream request.
+        // A subtitle burn-in seek can rebase audio without rebasing video.
+        // Keep both timestamps on the source timeline, then rebase together in the player.
+        const bool keepTimestamps = !m.directPlay && defaultSub >= 0 && req.startSeconds > 0;
+        if( req.maxHeight > 0 || keepTimestamps )
+        {
+            std::string::size_type query = t.find( '?' );
+            if( query == std::string::npos )
+                query = t.size();
+            std::string path = t.substr( 0, query );
+            for( std::string::size_type pos = query < t.size() ? query + 1 : query; pos < t.size(); )
+            {
+                std::string::size_type end = t.find( '&', pos );
+                if( end == std::string::npos ) end = t.size();
+                std::string param = t.substr( pos, end - pos );
+                std::string key = param.substr( 0, param.find( '=' ) );
+                for( size_t i = 0; i < key.size(); ++i )
+                    if( key[i] >= 'A' && key[i] <= 'Z' ) key[i] += 'a' - 'A';
+                const bool replacedSize = req.maxHeight > 0 && ( key == "maxheight" || key == "maxwidth" );
+                const bool replacedClock = keepTimestamps && key == "copytimestamps";
+                if( !param.empty() && !replacedSize && !replacedClock )
+                    path += ( path.find( '?' ) == std::string::npos ? "?" : "&" ) + param;
+                pos = end + 1;
+            }
+            if( req.maxHeight > 0 )
+            {
+                char limits[80];
+                sprintf_s( limits, "MaxHeight=%d&MaxWidth=%d", req.maxHeight, req.maxHeight * 16 / 9 );
+                path += ( path.find( '?' ) == std::string::npos ? "?" : "&" ) + std::string( limits );
+            }
+            if( keepTimestamps )
+            {
+                path += ( path.find( '?' ) == std::string::npos ? "?" : "&" ) + std::string( "CopyTimestamps=true" );
+                m.transcodeTimestampOrigin = req.startSeconds;
+            }
+            t.swap( path );
+        }
         m.transcodeUrl = t.compare( 0, 4, "http" ) == 0 ? t : m_base + t;
+    }
 
     // Title: "Show  -  S1 E2  Name" for episodes.
     Result d = Details( itemId );

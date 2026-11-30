@@ -3,6 +3,7 @@
 // Timestamped log to the debug output and game:\jellyfin360.log.
 namespace Log
 {
+    void Flush();
     void Open( const char* path );
     void Write( const char* fmt, ... );
 

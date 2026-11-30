@@ -1,0 +1,10 @@
+Text_CJK.fnt is a generated bitmap atlas of WenQuanYi Zen Hei.
+It is distributed as a separate font asset under the terms in
+WenQuanYi-Zen-Hei-LICENSE.txt and WenQuanYi-Zen-Hei-GPL-2.txt.
+
+The exact input is wqy-zenhei.ttc from fonts-wqy-zenhei 0.9.45-8.
+Corresponding source and packaging are available from Debian:
+https://sources.debian.org/src/fonts-wqy-zenhei/0.9.45-8/
+
+With Pillow and fonttools installed, regenerate from the repository root:
+python3 tools/makecjkfont.py /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc media/Fonts/Text_CJK.fnt

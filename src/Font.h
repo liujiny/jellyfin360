@@ -20,6 +20,8 @@ public:
 
     HRESULT Create( const char* path );
 
+    void SetFallback( const Font* fallback ) { m_fallback = fallback; }
+
     void  Begin();
     void  End();
 
@@ -44,9 +46,13 @@ private:
     };
 
     const Glyph& GlyphFor( wchar_t c ) const;
+    const Font& FontFor( wchar_t c ) const;
+    void BindTexture() const;
     void         Apply();      // render state for drawing text
     void         Restore();    // undo it (outside Begin/End, after each DrawText)
 
+    const Font*        m_fallback;
+    bool               m_alphaOnly;
     IDirect3DTexture9* m_texture;
     Glyph*             m_glyphs;
     WORD*              m_translator;

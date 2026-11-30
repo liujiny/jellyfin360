@@ -1,4 +1,4 @@
-//--------------------------------------------------------------------------------------
+﻿//--------------------------------------------------------------------------------------
 // Jellyfin 360 - Jellyfin client for the Xbox 360.
 //--------------------------------------------------------------------------------------
 #include <xtl.h>
@@ -15,6 +15,7 @@
 #include "JellyfinApi.h"
 #include "JellyfinAuth.h"
 #include "Log.h"
+#include "Xml.h"
 #include "FFPlayer.h"
 #include "ffglue.h"
 #include "Draw.h"
@@ -61,7 +62,7 @@ namespace
 
     std::wstring Widen( const std::string& s )
     {
-        return std::wstring( s.begin(), s.end() );
+        return Xml::Utf8ToWide( s );
     }
 
     std::string NewClientId()
@@ -104,6 +105,7 @@ private:
 
     Font               m_font;
     Font               m_titleFont;
+    Font               m_cjkFont;
     Config             m_cfg;
     AuthStore          m_auth;
     Jellyfin::Client*      m_client;
@@ -214,8 +216,9 @@ VOID __cdecl main()
     Log::Write( "Jellyfin 360 starting" );
 
     JellyfinApp app;
-    // vsync: no tearing, and no extra frames competing with the decoder.
-    app.m_d3dpp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
+    Config boot;
+    boot.Load( "game:\\jellyfin.ini" );
+    app.m_d3dpp.PresentationInterval = boot.vsync ? D3DPRESENT_INTERVAL_ONE : D3DPRESENT_INTERVAL_IMMEDIATE;
     Guard_Start();
     RunGuarded( app );
 }
@@ -228,6 +231,11 @@ HRESULT JellyfinApp::Initialize()
     m_notify = XNotifyCreateListener( XNOTIFY_SYSTEM );
     Draw::Startup( m_pd3dDevice, m_d3dpp.BackBufferWidth, m_d3dpp.BackBufferHeight );
     Font::Startup( m_pd3dDevice );
+    if( SUCCEEDED( m_cjkFont.Create( "game:\\Media\\Fonts\\Text_CJK.fnt" ) ) )
+    {
+        m_font.SetFallback( &m_cjkFont );
+        m_titleFont.SetFallback( &m_cjkFont );
+    }
     if( FAILED( m_font.Create( "game:\\Media\\Fonts\\Text_16.fnt" ) ) ||
         FAILED( m_titleFont.Create( "game:\\Media\\Fonts\\Text_22.fnt" ) ) )
     {
@@ -255,6 +263,7 @@ HRESULT JellyfinApp::Initialize()
     host.signOut = [this]() { SignOut(); };
     host.exitApp = []() {
         Log::Write( "Exit to dashboard (sidebar)" );
+        Log::Flush();
         XLaunchNewImage( XLAUNCH_KEYWORD_DEFAULT_APP, 0 );
     };
     host.switchUser = [this]( const JellyfinAuth::Session& session ) { SwitchUser( session ); };
@@ -591,6 +600,7 @@ HRESULT JellyfinApp::Update()
     if( pressed & XINPUT_GAMEPAD_BACK )
     {
         Log::Write( "Exit to dashboard" );
+        Log::Flush();
         XLaunchNewImage( XLAUNCH_KEYWORD_DEFAULT_APP, 0 );
     }
 
@@ -773,7 +783,7 @@ void JellyfinApp::StartPlayback( const Jellyfin::Media& media, double offset )
         swprintf_s( label, L"converted by Jellyfin to %dp %g Mbps", m_playRequest.maxHeight, m_playRequest.maxKbps / 1000.0 );
         labels.push_back( label );
         // The conversion starts at 'offset', so the player shows times from there.
-        m_player.Open( urls, labels, m_client->Headers(), 0.0, offset, media.duration );
+        m_player.Open( urls, labels, m_client->Headers(), 0.0, offset, media.duration, media.transcodeTimestampOrigin );
     }
     m_restarting = false;
     ReportTimeline( "start" );
@@ -982,9 +992,15 @@ void JellyfinApp::UpdatePlayer( Pad* pad )
                         "waiting for reference frames %.1f ms",
                         cabac / st.decoded, 100 * cabac / total, work / st.decoded, 100 * work / total,
                         filter / st.decoded, 100 * filter / total, wait / st.decoded );
+            Log::Write( "BENCHMARK presentation: vsync=%d presentPeak=%lu stalls100=%lu holds=%ld holdPeak=%ld "
+                        "loopPeak=%lu update=%lu draw=%lu wait=%lu present=%lu",
+                        m_d3dpp.PresentationInterval != D3DPRESENT_INTERVAL_IMMEDIATE,
+                        st.presentPeak, st.presentStalls, st.holds, st.holdPeakMs,
+                        st.loopPeak, st.loopUpdate, st.loopDraw, st.loopWait, st.loopPresent );
             s_benchStart = 0;
             m_cfg.benchmark = 0;
             StopPlayback();
+            Log::Flush();
             return;
         }
     }
@@ -1028,11 +1044,18 @@ void JellyfinApp::EndFrame()
     // Present() spins until vblank and starved hw thread 0's sibling; sleep most of the
     // frame first and wake ~3 ms before vblank.
     static DWORD s_lastPresent = 0;
-    DWORD elapsed = GetTickCount() - s_lastPresent;
-    if( elapsed < 13 )
-        Sleep( 13 - elapsed );
+    const DWORD drawEnd = GetTickCount();
+    DWORD elapsed = drawEnd - s_lastPresent;
+    const DWORD interval = m_d3dpp.PresentationInterval == D3DPRESENT_INTERVAL_IMMEDIATE ? 17 : 13;
+    if( s_lastPresent && elapsed < interval )
+        Sleep( interval - elapsed );
+    const DWORD presentStart = GetTickCount();
     m_pd3dDevice->Present( NULL, NULL, NULL, NULL );
-    s_lastPresent = GetTickCount();
+    const DWORD presentEnd = GetTickCount();
+    if( m_player.IsActive() && s_lastPresent )
+        m_player.RecordRenderLoop( m_frameStart - s_lastPresent, drawEnd - m_frameStart,
+                                   presentStart - drawEnd, presentEnd - presentStart );
+    s_lastPresent = presentEnd;
 }
 
 //--------------------------------------------------------------------------------------
@@ -1087,7 +1110,6 @@ void JellyfinApp::BuildMenu( int page, MenuPage& out )
         e.label = L"Subtitles";  e.value = TrackName( 3 ); out.entries.push_back( e );
         swprintf_s( buf, L"%+d", m_settings.brightness );
         e.label = L"Brightness"; e.value = buf;            out.entries.push_back( e );
-        e.label = L"Aspect ratio"; e.value = FFPlayer::AspectName( m_settings.aspect ); out.entries.push_back( e );
         e.label = L"Aspect ratio"; e.value = FFPlayer::AspectName( m_settings.aspect ); out.entries.push_back( e );
         e.opens = false;
         e.label = L"Stats for nerds"; e.value = m_settings.stats ? L"On" : L"Off"; out.entries.push_back( e );

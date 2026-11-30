@@ -41,6 +41,7 @@ struct FgMedia
     struct SwsContext* sws;       /* only for non-4:2:0 sources */
     AVPicture         converted;
     int               convertedAlloc;
+    double            timestampOrigin;
 };
 
 static int ReadCb( void* opaque, uint8_t* buf, int size )
@@ -287,11 +288,16 @@ void fg_free_packet( FgPacket* p )
     }
 }
 
+void fg_set_timestamp_origin( FgMedia* m, double seconds )
+{
+    m->timestampOrigin = seconds;
+}
+
 static double TsToSeconds( FgMedia* m, int streamIndex, int64_t ts )
 {
     if( ts == AV_NOPTS_VALUE )
         return -1.0;
-    return ts * av_q2d( m->fmt->streams[streamIndex]->time_base );
+    return ts * av_q2d( m->fmt->streams[streamIndex]->time_base ) - m->timestampOrigin;
 }
 
 double fg_packet_time( FgMedia* m, FgPacket* p )

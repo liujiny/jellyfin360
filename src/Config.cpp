@@ -49,6 +49,7 @@ void Config::Load( const char* path )
     autoplay = v["autoplay"];
     logTo = v["logto"];
     testSeek = atoi( v["testseek"].c_str() );
+    vsync = v["vsync"] != "0";
     testOsd = v["testosd"] == "1";
     testNav = v["testnav"];
     autoplayStart = atoi( v["autoplaystart"].c_str() );

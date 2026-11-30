@@ -6,6 +6,7 @@
 #include "Quality.h"
 #include "Draw.h"
 #include "Log.h"
+#include "Xml.h"
 
 namespace
 {
@@ -38,7 +39,7 @@ namespace
 
     std::wstring Widen( const std::string& s )
     {
-        return std::wstring( s.begin(), s.end() );
+        return Xml::Utf8ToWide( s );
     }
 
     template<typename T> T Clamp( T v, T lo, T hi ) { return v < lo ? lo : ( v > hi ? hi : v ); }
@@ -52,7 +53,7 @@ namespace
         return it.thumb;
     }
 
-    // The fonts cover Latin-1, Latin Extended-A, dashes, quotes, bullet, ellipsis and €.
+    // Normalize dash variants absent from the Latin atlas.
     std::wstring Displayable( const std::wstring& s )
     {
         std::wstring out( s );
@@ -61,9 +62,6 @@ namespace
             wchar_t c = out[i];
             if( c == 0x2212 || c == 0x2010 || c == 0x2011 )
                 out[i] = L'-';
-            else if( c > 0x17F && !( c >= 0x2013 && c <= 0x2014 ) && !( c >= 0x2018 && c <= 0x201E ) &&
-                     c != 0x2022 && c != 0x2026 && c != 0x20AC )
-                out[i] = L'?';
         }
         return out;
     }

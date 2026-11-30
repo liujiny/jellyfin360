@@ -8,6 +8,9 @@ namespace
 {
     char             g_path[MAX_PATH] = "";
     CRITICAL_SECTION g_lock;
+    char             g_pending[256 * 1024];
+    size_t           g_pendingSize;
+    bool             g_discarded;
     SOCKET           g_udp = INVALID_SOCKET;
     sockaddr_in      g_remote;
 }
@@ -37,16 +40,33 @@ void Log::Write( const char* fmt, ... )
         sendto( g_udp, line, (int)strlen( line ), 0, (sockaddr*)&g_remote, sizeof( g_remote ) );
     if( g_path[0] )
     {
-        // Reopened per line so the file isn't held open and xbcp can pull it while running.
         EnterCriticalSection( &g_lock );
-        FILE* f = fopen( g_path, "a" );
-        if( f )
+        const size_t len = strlen( line );
+        if( len > sizeof g_pending - g_pendingSize )
         {
-            fputs( line, f );
-            fclose( f );
+            g_pendingSize = 0;
+            g_discarded = true;
         }
+        memcpy( g_pending + g_pendingSize, line, len );
+        g_pendingSize += len;
         LeaveCriticalSection( &g_lock );
     }
+}
+
+// Called on a normal exit, after the playback loop has finished.
+void Log::Flush()
+{
+    EnterCriticalSection( &g_lock );
+    FILE* f = fopen( g_path, "a" );
+    if( f )
+    {
+        if( g_discarded ) fputs( "[Earlier log messages discarded]\n", f );
+        fwrite( g_pending, 1, g_pendingSize, f );
+        fclose( f );
+        g_pendingSize = 0;
+        g_discarded = false;
+    }
+    LeaveCriticalSection( &g_lock );
 }
 
 void Log::SetRemote( const char* ip, int port )
